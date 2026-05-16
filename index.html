@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Runner - Horizontal Action</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            margin: 0;
+            overflow: hidden;
+            touch-action: none;
+        }
+
+        canvas {
+            display: block;
+            background: linear-gradient(to bottom, #1e293b, #0f172a);
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.5);
+        }
+
+        .game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+
+        .touch-controls {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 30px;
+            pointer-events: none;
+        }
+
+        .control-btn {
+            width: 70px;
+            height: 70px;
+            background: rgba(255, 255, 255, 0.2);
+            backdrop-filter: blur(5px);
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-size: 24px;
+            pointer-events: auto;
+            user-select: none;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            transition: transform 0.1s, background 0.1s;
+        }
+
+        .control-btn:active {
+            transform: scale(0.9);
+            background: rgba(255, 255, 255, 0.4);
+        }
+
+        #overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.8);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+<div class="game-container">
+    <canvas id="gameCanvas"></canvas>
+
+    <div class="ui-layer">
+        <div class="text-2xl font-bold">SCORE: <span id="scoreText">0</span></div>
+        <div class="text-sm opacity-80">STAGE 1: THE NEON PATH</div>
+    </div>
+
+    <!-- スマホ用コントローラー -->
+    <div class="touch-controls md:hidden">
+        <div class="flex gap-4">
+            <div id="btnLeft" class="control-btn">←</div>
+            <div id="btnRight" class="control-btn">→</div>
+        </div>
+        <div id="btnJump" class="control-btn">Jump</div>
+    </div>
+
+    <!-- オーバーレイ (スタート/ゲームオーバー) -->
+    <div id="overlay">
+        <h1 id="overlayTitle" class="text-5xl font-extrabold text-white mb-6 tracking-tighter">NEON RUNNER</h1>
+        <p id="overlayMessage" class="text-slate-400 mb-8 text-center px-6">矢印キーまたは画面ボタンで操作して、<br>トゲを避けて右端の旗を目指せ！</p>
+        <button id="startBtn" class="bg-blue-600 hover:bg-blue-500 text-white font-bold py-4 px-10 rounded-full transition-all transform hover:scale-105 shadow-xl">
+            START GAME
+        </button>
+    </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreText = document.getElementById('scoreText');
+const overlay = document.getElementById('overlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayMessage = document.getElementById('overlayMessage');
+const startBtn = document.getElementById('startBtn');
+
+// アセットURL変換
+const getRawUrl = (url) => url.replace('github.com', 'raw.githubusercontent.com').replace('/blob/', '/');
+
+// 画像設定
+const PLAYER_IMAGE_URL = getRawUrl('https://github.com/kono3478/matelial2/blob/main/fantasy_elf2.png');
+const playerImg = new Image();
+playerImg.src = PLAYER_IMAGE_URL;
+let playerImgLoaded = false;
+playerImg.onload = () => { playerImgLoaded = true; };
+
+// 音声設定
+const JUMP_SOUND_URL = getRawUrl('https://github.com/kono3478/matelial2/blob/main/se_jump_001.wav');
+const BGM_URL = getRawUrl('https://github.com/kono3478/matelial2/blob/main/maou_bgm_8bit29.mp3');
+
+const jumpSound = new Audio(JUMP_SOUND_URL);
+const bgm = new Audio(BGM_URL);
+bgm.loop = true;
+bgm.volume = 0.5; // 音量を少し下げる
+
+// ゲーム設定
+const GRAVITY = 0.6;
+const FRICTION = 0.8;
+const JUMP_FORCE = -14;
+const MOVE_SPEED = 0.8;
+const MAX_SPEED = 6;
+
+let gameState = 'START'; // START, PLAYING, GAMEOVER, WIN
+let score = 0;
+let cameraX = 0;
+
+// キー入力の状態
+const keys = {
+    left: false,
+    right: false,
+    up: false
+};
+
+class Player {
+    constructor() {
+        this.reset();
+        this.facingRight = true;
+    }
+
+    reset() {
+        this.x = 100;
+        this.y = 100;
+        this.width = 144; // 3倍サイズ (48 * 3)
+        this.height = 144;
+        this.velX = 0;
+        this.velY = 0;
+        this.onGround = false;
+        this.color = '#3b82f6';
+    }
+
+    update() {
+        if (keys.left) {
+            this.velX -= MOVE_SPEED;
+            this.facingRight = false;
+        }
+        if (keys.right) {
+            this.velX += MOVE_SPEED;
+            this.facingRight = true;
+        }
+
+        this.velX *= FRICTION;
+
+        if (this.velX > MAX_SPEED) this.velX = MAX_SPEED;
+        if (this.velX < -MAX_SPEED) this.velX = -MAX_SPEED;
+
+        this.velY += GRAVITY;
+
+        this.x += this.velX;
+        this.y += this.velY;
+
+        if (this.y > canvas.height + 100) {
+            gameOver("落下してしまった！");
+        }
+    }
+
+    draw() {
+        if (playerImgLoaded) {
+            ctx.save();
+            if (!this.facingRight) {
+                // 左向きの時は画像を反転
+                ctx.translate(this.x - cameraX + this.width, this.y);
+                ctx.scale(-1, 1);
+                ctx.drawImage(playerImg, 0, 0, this.width, this.height);
+            } else {
+                ctx.drawImage(playerImg, this.x - cameraX, this.y, this.width, this.height);
+            }
+            ctx.restore();
+        } else {
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+        }
+    }
+
+    jump() {
+        if (this.onGround) {
+            this.velY = JUMP_FORCE;
+            this.onGround = false;
+            
+            // ジャンプ音再生
+            jumpSound.currentTime = 0;
+            jumpSound.play().catch(e => console.log("Audio play prevented"));
+        }
+    }
+}
+
+class Platform {
+    constructor(x, y, width, height, type = 'normal') {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.type = type;
+        this.initialX = x;
+        this.moveRange = 150;
+        this.timer = 0;
+    }
+
+    update() {
+        if (this.type === 'moving') {
+            this.timer += 0.02;
+            this.x = this.initialX + Math.sin(this.timer) * this.moveRange;
+        }
+    }
+
+    draw() {
+        if (this.type === 'spike') {
+            ctx.fillStyle = '#ef4444';
+            ctx.beginPath();
+            for(let i = 0; i < this.width; i += 20) {
+                ctx.moveTo(this.x - cameraX + i, this.y + this.height);
+                ctx.lineTo(this.x - cameraX + i + 10, this.y);
+                ctx.lineTo(this.x - cameraX + i + 20, this.y + this.height);
+            }
+            ctx.fill();
+        } else if (this.type === 'goal') {
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(this.x - cameraX + 10, this.y - 60, 5, 60 + this.height);
+            ctx.fillStyle = '#f59e0b';
+            ctx.beginPath();
+            ctx.moveTo(this.x - cameraX + 15, this.y - 60);
+            ctx.lineTo(this.x - cameraX + 60, this.y - 40);
+            ctx.lineTo(this.x - cameraX + 15, this.y - 20);
+            ctx.fill();
+        } else {
+            ctx.fillStyle = '#475569';
+            ctx.fillRect(this.x - cameraX, this.y, this.width, this.height);
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(this.x - cameraX, this.y, this.width, this.height);
+        }
+    }
+}
+
+const player = new Player();
+let platforms = [];
+
+function createLevel() {
+    platforms = [
+        new Platform(0, 500, 600, 100),
+        new Platform(750, 400, 200, 20),
+        new Platform(1100, 300, 200, 20),
+        new Platform(1400, 450, 300, 20),
+        new Platform(1800, 350, 200, 20, 'moving'),
+        new Platform(2200, 450, 400, 100),
+        new Platform(2300, 430, 100, 20, 'spike'),
+        new Platform(2800, 350, 200, 20),
+        new Platform(3200, 300, 150, 20),
+        new Platform(3500, 450, 800, 100),
+        new Platform(4000, 430, 200, 20, 'spike'),
+        new Platform(4500, 450, 100, 100, 'goal')
+    ];
+}
+
+function checkCollisions() {
+    player.onGround = false;
+
+    platforms.forEach(platform => {
+        if (player.x < platform.x + platform.width &&
+            player.x + player.width > platform.x &&
+            player.y < platform.y + platform.height &&
+            player.y + player.height > platform.y) {
+            
+            if (platform.type === 'spike') {
+                gameOver("トゲに当たってしまった！");
+            } else if (platform.type === 'goal') {
+                winGame();
+            } else {
+                // 上からの衝突（着地）
+                if (player.velY > 0 && player.y + player.height - player.velY <= platform.y) {
+                    player.y = platform.y - player.height;
+                    player.velY = 0;
+                    player.onGround = true;
+                } 
+                // 下からの衝突（頭打ち）
+                else if (player.velY < 0 && player.y - player.velY >= platform.y + platform.height) {
+                    player.y = platform.y + platform.height;
+                    player.velY = 0;
+                }
+                // 横からの衝突
+                else if (player.velX > 0 && player.x + player.width - player.velX <= platform.x) {
+                    player.x = platform.x - player.width;
+                    player.velX = 0;
+                }
+                else if (player.velX < 0 && player.x - player.velX >= platform.x + platform.width) {
+                    player.x = platform.x + platform.width;
+                    player.velX = 0;
+                }
+            }
+        }
+    });
+}
+
+function startGame() {
+    createLevel();
+    player.reset();
+    score = 0;
+    cameraX = 0;
+    gameState = 'PLAYING';
+    overlay.style.display = 'none';
+
+    // BGMの再生（ブラウザ制限回避のためクリックイベント内で実行）
+    bgm.play().catch(e => console.log("BGM play prevented"));
+    
+    requestAnimationFrame(gameLoop);
+}
+
+function gameOver(msg) {
+    gameState = 'GAMEOVER';
+    overlayTitle.innerText = "GAME OVER";
+    overlayMessage.innerText = msg;
+    startBtn.innerText = "TRY AGAIN";
+    overlay.style.display = 'flex';
+}
+
+function winGame() {
+    gameState = 'WIN';
+    overlayTitle.innerText = "STAGE CLEAR!";
+    overlayMessage.innerText = "おめでとう！あなたはネオンの道を制覇した！";
+    startBtn.innerText = "PLAY AGAIN";
+    overlay.style.display = 'flex';
+}
+
+function gameLoop() {
+    if (gameState !== 'PLAYING') return;
+
+    // キャンバスのリサイズ対応
+    if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // 背景描画（パララックス風）
+    ctx.fillStyle = '#1e293b';
+    for(let i=0; i<5; i++) {
+        let bx = (i * 1000 - cameraX * 0.2) % 2000;
+        ctx.beginPath();
+        ctx.moveTo(bx, canvas.height);
+        ctx.lineTo(bx + 500, canvas.height - 300);
+        ctx.lineTo(bx + 1000, canvas.height);
+        ctx.fill();
+    }
+
+    player.update();
+    platforms.forEach(p => p.update());
+    checkCollisions();
+
+    // カメラスムーズスクロール
+    let targetCameraX = player.x - canvas.width / 3;
+    cameraX += (targetCameraX - cameraX) * 0.1;
+    if (cameraX < 0) cameraX = 0;
+
+    // スコア計算
+    let currentScore = Math.floor(player.x / 10);
+    if (currentScore > score) score = currentScore;
+    scoreText.innerText = score;
+
+    // 描画
+    platforms.forEach(p => p.draw());
+    player.draw();
+
+    requestAnimationFrame(gameLoop);
+}
+
+// キーボード制御
+window.addEventListener('keydown', e => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+    if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') {
+        keys.up = true;
+        player.jump();
+    }
+});
+
+window.addEventListener('keyup', e => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+    if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') keys.up = false;
+});
+
+// タッチ制御
+const btnLeft = document.getElementById('btnLeft');
+const btnRight = document.getElementById('btnRight');
+const btnJump = document.getElementById('btnJump');
+
+btnLeft.addEventListener('touchstart', (e) => { e.preventDefault(); keys.left = true; });
+btnLeft.addEventListener('touchend', () => keys.left = false);
+btnRight.addEventListener('touchstart', (e) => { e.preventDefault(); keys.right = true; });
+btnRight.addEventListener('touchend', () => keys.right = false);
+btnJump.addEventListener('touchstart', (e) => { e.preventDefault(); player.jump(); });
+
+startBtn.addEventListener('click', startGame);
+
+window.addEventListener('load', () => {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+});
+</script>
+</body>
+</html>
